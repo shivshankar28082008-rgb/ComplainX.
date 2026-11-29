@@ -6,6 +6,7 @@ import { TrackComplaintView } from './components/TrackComplaintView';
 import { MyComplaintsView } from './components/MyComplaintsView';
 import { AboutView } from './components/AboutView';
 import { OfficialDashboardView } from './components/OfficialDashboardView';
+import { FieldWorkerDashboardView } from './components/FieldWorkerDashboardView';
 import { Footer } from './components/Footer';
 import { AuthModal } from './components/AuthModal';
 import { DeveloperConsoleModal } from './components/DeveloperConsoleModal';
@@ -17,6 +18,7 @@ import {
   AuthUser,
   UserRole,
   OfficialUser,
+  FieldWorkerUser,
 } from './types';
 import {
   getStoredAuthUser,
@@ -32,7 +34,7 @@ import {
   getLocalCachedComplaints,
 } from './lib/firebase';
 import { safeLocalStorage, safeSessionStorage } from './utils/safeStorage';
-import { CheckCircle2, ShieldCheck, User, Terminal, LayoutDashboard, AlertCircle } from 'lucide-react';
+import { CheckCircle2, ShieldCheck, User, Terminal, LayoutDashboard, AlertCircle, HardHat } from 'lucide-react';
 
 export default function App() {
   const [isAppReady, setIsAppReady] = useState<boolean>(false);
@@ -134,6 +136,11 @@ export default function App() {
       showToast(
         `Welcome Officer ${user.name}! Municipal Office Dashboard opened.`
       );
+    } else if (user.role === 'worker') {
+      setActiveTab('worker_dashboard');
+      showToast(
+        `Welcome Field Worker ${user.name}! Assigned tasks loaded.`
+      );
     } else {
       showToast(
         `Welcome Citizen Consumer: ${user.name}`
@@ -145,6 +152,9 @@ export default function App() {
     await logoutUserFromFirebase();
     setAuthUser(null);
     setStoredAuthUser(null);
+    if (activeTab === 'official_dashboard' || activeTab === 'worker_dashboard') {
+      setActiveTab('home');
+    }
     showToast('Signed out of ComplainX session');
   };
 
@@ -275,6 +285,35 @@ export default function App() {
         </div>
       )}
 
+      {/* Field Worker Banner when logged in as Field Worker */}
+      {authUser?.role === 'worker' && (
+        <div className="bg-teal-900 text-teal-100 text-xs py-2 px-4 border-b border-teal-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between max-w-7xl mx-auto w-full gap-2">
+            <div className="flex items-center gap-2">
+              <HardHat className="w-4 h-4 text-teal-300 shrink-0" />
+              <span className="font-semibold text-white">
+                Field Operations Active:
+              </span>
+              <span>
+                Logged in as {authUser.name} (Worker ID: {authUser.workerId} • {authUser.department} • Zone: {authUser.assignedArea}).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleTabChange('worker_dashboard')}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                activeTab === 'worker_dashboard'
+                  ? 'bg-teal-400 text-slate-950 shadow-xs ring-2 ring-teal-300'
+                  : 'bg-teal-800 hover:bg-teal-700 text-teal-100 border border-teal-600/70'
+              }`}
+            >
+              <HardHat className="w-3.5 h-3.5" />
+              <span>Worker Dashboard</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Consumer Banner when logged in as Consumer */}
       {authUser?.role === 'consumer' && (
         <div className="bg-blue-900 text-blue-100 text-xs py-2 px-4 border-b border-blue-950 flex flex-wrap items-center justify-between gap-2">
@@ -361,6 +400,19 @@ export default function App() {
               showToast('Refreshed complaints records');
             }}
             onSelectComplaintToTrack={handleSelectComplaintToTrack}
+          />
+        )}
+
+        {activeTab === 'worker_dashboard' && (
+          <FieldWorkerDashboardView
+            workerUser={authUser?.role === 'worker' ? (authUser as FieldWorkerUser) : null}
+            complaints={safeComplaints}
+            onRefreshFromFirebase={() => {
+              setComplaints(getLocalCachedComplaints());
+              showToast('Refreshed assigned complaints');
+            }}
+            onOpenWorkerLogin={() => handleOpenAuth('worker')}
+            onNotify={(msg) => showToast(msg)}
           />
         )}
 

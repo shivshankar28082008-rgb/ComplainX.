@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   UserRole,
   AuthUser,
@@ -10,6 +10,7 @@ import {
   loginConsumerWithFirebase,
   registerConsumerWithFirebase,
   authenticateOfficial,
+  authenticateFieldWorker,
 } from '../lib/firebase';
 import {
   X,
@@ -26,6 +27,7 @@ import {
   UserPlus,
   LogIn,
   MapPin,
+  HardHat,
 } from 'lucide-react';
 
 interface AuthModalProps {
@@ -45,6 +47,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const [activeRole, setActiveRole] = useState<UserRole>(initialRole);
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveRole(initialRole);
+      setConsumerError('');
+      setOfficialError('');
+      setWorkerError('');
+    }
+  }, [initialRole, isOpen]);
+
   // Consumer mode: 'signin' | 'signup'
   const [consumerMode, setConsumerMode] = useState<'signin' | 'signup'>('signin');
   const [consumerName, setConsumerName] = useState('');
@@ -61,6 +72,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [officialPin, setOfficialPin] = useState('');
   const [isOfficialSubmitting, setIsOfficialSubmitting] = useState(false);
   const [officialError, setOfficialError] = useState('');
+
+  // Field Worker form state
+  const [workerIdentifier, setWorkerIdentifier] = useState('');
+  const [workerPassword, setWorkerPassword] = useState('');
+  const [isWorkerSubmitting, setIsWorkerSubmitting] = useState(false);
+  const [workerError, setWorkerError] = useState('');
 
   if (!isOpen) return null;
 
@@ -163,6 +180,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  // Real Field Worker Login
+  const handleWorkerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWorkerError('');
+
+    if (!workerIdentifier.trim()) {
+      setWorkerError('Please enter your Worker ID or Email.');
+      return;
+    }
+    if (!workerPassword) {
+      setWorkerError('Please enter your Field Worker password.');
+      return;
+    }
+
+    setIsWorkerSubmitting(true);
+    try {
+      const workerUser = await authenticateFieldWorker(workerIdentifier, workerPassword);
+      onLoginSuccess(workerUser);
+      onClose();
+    } catch (err: any) {
+      setWorkerError(err?.message || 'Failed to authenticate Field Worker credentials.');
+    } finally {
+      setIsWorkerSubmitting(false);
+    }
+  };
+
   return (
     <div
       id="auth-modal-backdrop"
@@ -186,7 +229,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                {activeRole === 'consumer' ? 'Citizen & Consumer Portal' : 'Municipal Official Authority'}
+                {activeRole === 'consumer'
+                  ? 'Citizen & Consumer Portal'
+                  : activeRole === 'official'
+                  ? 'Municipal Official Authority'
+                  : 'Municipal Field Worker Portal'}
               </p>
             </div>
           </div>
@@ -202,7 +249,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         {/* Role Switcher Tabs */}
-        <div className="grid grid-cols-2 p-1.5 bg-slate-100 border-b border-slate-200">
+        <div className="grid grid-cols-3 p-1.5 bg-slate-100 border-b border-slate-200 gap-1">
           <button
             id="auth-tab-consumer"
             type="button"
@@ -210,14 +257,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setActiveRole('consumer');
               setConsumerError('');
             }}
-            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
               activeRole === 'consumer'
                 ? 'bg-white text-blue-700 shadow-xs border border-slate-200/60'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
             }`}
           >
-            <User className="w-4 h-4 text-blue-600" />
-            <span>Consumer Login</span>
+            <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>Consumer</span>
           </button>
 
           <button
@@ -227,14 +274,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setActiveRole('official');
               setOfficialError('');
             }}
-            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
               activeRole === 'official'
                 ? 'bg-white text-indigo-700 shadow-xs border border-slate-200/60'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 text-indigo-600" />
-            <span>Official Login</span>
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span>Official</span>
+          </button>
+
+          <button
+            id="auth-tab-worker"
+            type="button"
+            onClick={() => {
+              setActiveRole('worker');
+              setWorkerError('');
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              activeRole === 'worker'
+                ? 'bg-white text-teal-700 shadow-xs border border-slate-200/60'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+            }`}
+          >
+            <HardHat className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+            <span>Field Worker</span>
           </button>
         </div>
 
@@ -515,6 +579,95 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ========================================================= */}
+          {/* FIELD WORKER LOGIN FORM                                   */}
+          {/* ========================================================= */}
+          {activeRole === 'worker' && (
+            <div>
+              <div className="mb-4 border-b border-slate-100 pb-3">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <HardHat className="w-4 h-4 text-teal-600" />
+                  <span>Field Worker Login</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sign in with your Worker ID or registered Email and Password provisioned by a Municipal Official.
+                </p>
+              </div>
+
+              {workerError && (
+                <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                  <span>{workerError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleWorkerSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Worker ID or Registered Email *
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <input
+                      id="worker-id-input"
+                      type="text"
+                      value={workerIdentifier}
+                      onChange={(e) => setWorkerIdentifier(e.target.value)}
+                      placeholder="e.g. WRK-101 or worker@municipal.gov.in"
+                      className="w-full pl-9 pr-3.5 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-teal-500 font-mono"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Password *
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <Lock className="w-4 h-4" />
+                    </div>
+                    <input
+                      id="worker-password-input"
+                      type="password"
+                      value={workerPassword}
+                      onChange={(e) => setWorkerPassword(e.target.value)}
+                      placeholder="Enter your worker password"
+                      className="w-full pl-9 pr-3.5 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <button
+                  id="worker-submit-btn"
+                  type="submit"
+                  disabled={isWorkerSubmitting}
+                  className="w-full py-2.5 px-4 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {isWorkerSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Signing In...</span>
+                    </>
+                  ) : (
+                    <>
+                      <HardHat className="w-4 h-4" />
+                      <span>Login to Field Workers Dashboard</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
+                Field Worker accounts are created and activated by Municipal Officials under the <strong>Field Workers</strong> tab in the Official Dashboard.
+              </div>
             </div>
           )}
         </div>

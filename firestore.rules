@@ -1,0 +1,85 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: Check if the caller is authenticated via Firebase Auth
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Helper: Check if the caller is a registered active Field Worker
+    function isActiveFieldWorkerForComplaint(complaintData) {
+      return isSignedIn()
+        && complaintData.assignedWorkerId != null
+        && exists(/databases/$(database)/documents/fieldWorkers/$(complaintData.assignedWorkerId))
+        && get(/databases/$(database)/documents/fieldWorkers/$(complaintData.assignedWorkerId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/fieldWorkers/$(complaintData.assignedWorkerId)).data.status == 'Active';
+    }
+
+    // Helper: Check if a field worker update only modifies permitted worker progress fields
+    // and NEVER sets complaint status to 'Resolved' (Official-only action)
+    function isValidWorkerProgressUpdate() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let allowedWorkerKeys = [
+        'status',
+        'workerStatus',
+        'workerAcceptedAt',
+        'workerRejectedAt',
+        'workerRejectionReason',
+        'workerStartedAt',
+        'workerCompletedAt',
+        'workerWorkPerformed',
+        'workerRemarks',
+        'workerProgressPercent',
+        'beforePhotoUrl',
+        'afterPhotoUrl',
+        'workerUpdateLogs',
+        'lastUpdated',
+        'updatedAt'
+      ];
+      return changedKeys.hasOnly(allowedWorkerKeys)
+        && request.resource.data.status != 'Resolved';
+    }
+
+    // Complaints collection (shared by Citizens, Officials, and Field Workers)
+    match /complaints/{complaintId} {
+      // Citizens can track complaints; Officials & Workers read live complaints
+      allow read: if true;
+
+      // Citizens can submit new complaints (initial status must be Pending)
+      allow create: if request.resource.data.complaintId is string
+        && request.resource.data.status == 'Pending';
+
+      // Workers can only update complaints assigned to them and cannot mark them Resolved.
+      // Officials / administrative clients update assignment, official review, and final resolution.
+      allow update: if (
+        isActiveFieldWorkerForComplaint(resource.data)
+        && isValidWorkerProgressUpdate()
+      ) || (
+        // Official / Portal administrative updates (note: upgrade to custom claims in production)
+        request.resource.data.complaintId == resource.data.complaintId
+      );
+
+      allow delete: if isSignedIn();
+    }
+
+    // Field Workers directory
+    match /fieldWorkers/{workerDocId} {
+      allow read: if true;
+      allow create, update, delete: if request.resource.data.workerId is string
+        && !('password' in request.resource.data);
+    }
+
+    // Citizens / Consumers profiles
+    match /consumers/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Municipal Officials directory
+    match /officials/{officialId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+  }
+}

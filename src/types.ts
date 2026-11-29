@@ -10,6 +10,25 @@ export type ComplaintPriority = 'Low' | 'Medium' | 'High';
 
 export type ComplaintStatus = 'Pending' | 'In Progress' | 'Resolved';
 
+export type WorkerAssignmentStatus =
+  | 'Assigned'
+  | 'Accepted'
+  | 'Rejected'
+  | 'In Progress'
+  | 'Submitted for Review'
+  | 'Approved'
+  | 'Changes Requested';
+
+export interface WorkerUpdateLog {
+  id: string;
+  action: string;
+  status: string;
+  remarks?: string;
+  updatedBy: string;
+  updatedByRole: 'worker' | 'official';
+  timestamp: string;
+}
+
 export interface Complaint {
   complaintId: string;
   name: string;
@@ -26,6 +45,33 @@ export interface Complaint {
   adminNotes?: string;
   assignedOfficer?: string;
   resolutionRemark?: string;
+
+  // Field Worker Assignment & Progress Fields
+  assignedWorkerId?: string;
+  assignedWorkerName?: string;
+  assignedWorkerPhone?: string;
+  assignedWorkerDepartment?: string;
+  assignedByOfficialId?: string;
+  assignedByOfficialName?: string;
+  assignedAt?: string;
+  officialInstructions?: string;
+  workerStatus?: WorkerAssignmentStatus;
+  workerAcceptedAt?: string;
+  workerRejectedAt?: string;
+  workerRejectionReason?: string;
+  workerStartedAt?: string;
+  workerCompletedAt?: string;
+  workerRemarks?: string;
+  workerWorkPerformed?: string;
+  workerProgressPercent?: number;
+  beforeWorkPhotoUrl?: string;
+  afterWorkPhotoUrl?: string;
+  workerReportSubmittedAt?: string;
+  officialReviewStatus?: 'Pending Review' | 'Approved' | 'Rejected';
+  officialReviewNotes?: string;
+  officialReviewedAt?: string;
+  officialReviewedBy?: string;
+  workerUpdateLogs?: WorkerUpdateLog[];
 }
 
 export interface ComplaintFormData {
@@ -50,9 +96,16 @@ export interface FormErrors {
   priority?: string;
 }
 
-export type ActiveTab = 'home' | 'submit' | 'track' | 'complaints' | 'about' | 'official_dashboard';
+export type ActiveTab =
+  | 'home'
+  | 'submit'
+  | 'track'
+  | 'complaints'
+  | 'about'
+  | 'official_dashboard'
+  | 'worker_dashboard';
 
-export type UserRole = 'consumer' | 'official';
+export type UserRole = 'consumer' | 'official' | 'worker';
 
 export interface ConsumerUser {
   role: 'consumer';
@@ -73,6 +126,33 @@ export interface OfficialUser {
   department: string;
   badgeNumber: string;
   jurisdiction: string;
+}
+
+export interface FieldWorkerUser {
+  role: 'worker';
+  workerId: string;
+  name: string;
+  email: string;
+  phone: string;
+  department: string;
+  assignedArea: string;
+  status: 'Active' | 'Inactive';
+  uid?: string;
+}
+
+export interface FieldWorkerAccount {
+  id: string;
+  workerId: string;
+  name: string;
+  email: string;
+  phone: string;
+  department: string;
+  assignedArea: string;
+  status: 'Active' | 'Inactive';
+  uid?: string;
+  passwordHash?: string;
+  createdAt: string;
+  createdBy?: string;
 }
 
 export interface OfficialAccount {
@@ -96,5 +176,4 @@ export interface DeveloperSession {
   authenticatedAt: string;
 }
 
-export type AuthUser = ConsumerUser | OfficialUser;
-
+export type AuthUser = ConsumerUser | OfficialUser | FieldWorkerUser;

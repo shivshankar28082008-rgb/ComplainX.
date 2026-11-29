@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, deleteApp, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   signInWithEmailAndPassword,
@@ -25,8 +25,23 @@ import {
   serverTimestamp,
   Firestore,
 } from 'firebase/firestore';
+import {
+  getStorage,
+  ref as storageRef,
+  uploadBytes,
+  getDownloadURL,
+  FirebaseStorage,
+} from 'firebase/storage';
 import { getAnalytics, isSupported } from 'firebase/analytics';
-import { Complaint, OfficialAccount, ConsumerUser } from '../types';
+import {
+  Complaint,
+  OfficialAccount,
+  ConsumerUser,
+  FieldWorkerAccount,
+  FieldWorkerUser,
+  WorkerAssignmentStatus,
+  WorkerUpdateLog,
+} from '../types';
 import { INITIAL_SEED_COMPLAINTS } from '../utils/storage';
 import { safeLocalStorage } from '../utils/safeStorage';
 
@@ -74,6 +89,7 @@ export const firebaseConfig = {
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
 let isFirebaseAvailable = false;
 let firebaseInitError: string | null = null;
 
@@ -95,6 +111,12 @@ try {
     } catch {
       dbInstance = getFirestore(appInstance);
     }
+    try {
+      storageInstance = getStorage(appInstance);
+    } catch (storageErr) {
+      console.warn('Firebase Storage initialization skipped:', storageErr);
+      storageInstance = null;
+    }
     isFirebaseAvailable = true;
   } else {
     firebaseInitError = 'Firebase configuration is incomplete or missing valid API key';
@@ -105,12 +127,14 @@ try {
   appInstance = null;
   authInstance = null;
   dbInstance = null;
+  storageInstance = null;
   isFirebaseAvailable = false;
 }
 
 export const app = appInstance;
 export const auth = authInstance;
 export const db = dbInstance;
+export const storage = storageInstance;
 export { isFirebaseAvailable, firebaseInitError };
 
 // Initialize analytics safely in browser environment without throwing
@@ -137,6 +161,17 @@ if (typeof window !== 'undefined' && appInstance) {
 // Local storage fallback keys
 const LOCAL_COMPLAINTS_KEY = 'complainx_real_complaints';
 const LOCAL_OFFICIALS_KEY = 'complainx_real_officials';
+const LOCAL_WORKERS_KEY = 'complainx_field_workers';
+
+function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<string, any> {
+  const cleaned: Record<string, any> = {};
+  Object.keys(obj).forEach((key) => {
+    if (obj[key] !== undefined) {
+      cleaned[key] = obj[key];
+    }
+  });
+  return cleaned;
+}
 
 // Helper to validate a single complaint object structure
 export function isValidComplaintObject(item: any): item is Complaint {
@@ -265,6 +300,33 @@ export function subscribeToComplaints(
               date: data.date || new Date().toISOString().split('T')[0],
               lastUpdated: data.lastUpdated,
               adminNotes: data.adminNotes,
+              assignedOfficer: data.assignedOfficer,
+              resolutionRemark: data.resolutionRemark,
+              assignedWorkerId: data.assignedWorkerId,
+              assignedWorkerName: data.assignedWorkerName,
+              assignedWorkerPhone: data.assignedWorkerPhone,
+              assignedWorkerDepartment: data.assignedWorkerDepartment,
+              assignedByOfficialId: data.assignedByOfficialId,
+              assignedByOfficialName: data.assignedByOfficialName,
+              assignedAt: data.assignedAt,
+              officialInstructions: data.officialInstructions,
+              workerStatus: data.workerStatus,
+              workerAcceptedAt: data.workerAcceptedAt,
+              workerRejectedAt: data.workerRejectedAt,
+              workerRejectionReason: data.workerRejectionReason,
+              workerStartedAt: data.workerStartedAt,
+              workerCompletedAt: data.workerCompletedAt,
+              workerRemarks: data.workerRemarks,
+              workerWorkPerformed: data.workerWorkPerformed,
+              workerProgressPercent: data.workerProgressPercent,
+              beforeWorkPhotoUrl: data.beforeWorkPhotoUrl,
+              afterWorkPhotoUrl: data.afterWorkPhotoUrl,
+              workerReportSubmittedAt: data.workerReportSubmittedAt,
+              officialReviewStatus: data.officialReviewStatus,
+              officialReviewNotes: data.officialReviewNotes,
+              officialReviewedAt: data.officialReviewedAt,
+              officialReviewedBy: data.officialReviewedBy,
+              workerUpdateLogs: Array.isArray(data.workerUpdateLogs) ? data.workerUpdateLogs : undefined,
             });
           }
         });
@@ -356,11 +418,15 @@ export async function updateComplaintOfficialDetailsInFirebase(
 
   try {
     const docRef = doc(db, 'complaints', complaintId);
-    await updateDoc(docRef, {
-      ...updates,
-      lastUpdated: now,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      docRef,
+      {
+        ...stripUndefinedFields(updates),
+        lastUpdated: now,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (e) {
     console.warn('Failed to update complaint in Firestore, updated locally:', e);
   }
@@ -666,3 +732,646 @@ export async function logoutUserFromFirebase(): Promise<void> {
     console.warn('Notice signing out from Firebase:', e);
   }
 }
+
+// =========================================================================
+// FIELD WORKERS MANAGEMENT, AUTHENTICATION & WORK PROGRESS INTEGRATION
+// =========================================================================
+
+async function hashWorkerPassword(password: string, workerId: string): Promise<string> {
+  const input = `${workerId.trim().toUpperCase()}:${password}:complainx-fw-v1`;
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(input);
+    const hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Deterministic fallback hash if subtle crypto is unavailable in non-HTTPS contexts
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fw_${(h >>> 0).toString(16)}`;
+}
+
+export function getLocalCachedFieldWorkers(): FieldWorkerAccount[] {
+  try {
+    const raw = safeLocalStorage.getItem(LOCAL_WORKERS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (w): w is FieldWorkerAccount =>
+            Boolean(w && typeof w === 'object' && typeof w.workerId === 'string' && typeof w.email === 'string')
+        );
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function setLocalCachedFieldWorkers(workers: FieldWorkerAccount[]): void {
+  try {
+    const valid = Array.isArray(workers)
+      ? workers.filter((w) => w && typeof w === 'object' && typeof w.workerId === 'string')
+      : [];
+    safeLocalStorage.setItem(LOCAL_WORKERS_KEY, JSON.stringify(valid));
+  } catch (e) {
+    console.error('Failed to cache field workers locally:', e);
+  }
+}
+
+export function subscribeToFieldWorkers(
+  onUpdate: (workers: FieldWorkerAccount[]) => void
+): () => void {
+  try {
+    onUpdate(getLocalCachedFieldWorkers());
+  } catch {
+    onUpdate([]);
+  }
+
+  if (!db) {
+    return () => {};
+  }
+
+  try {
+    const workersCol = collection(db, 'fieldWorkers');
+    const unsubscribe = onSnapshot(
+      workersCol,
+      (snapshot) => {
+        const list: FieldWorkerAccount[] = [];
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d && d.workerId) {
+            list.push({
+              id: docSnap.id,
+              workerId: d.workerId,
+              name: d.name || '',
+              email: d.email || '',
+              phone: d.phone || '',
+              department: d.department || '',
+              assignedArea: d.assignedArea || '',
+              status: d.status === 'Inactive' ? 'Inactive' : 'Active',
+              uid: d.uid,
+              passwordHash: d.passwordHash,
+              createdAt: d.createdAt || new Date().toISOString(),
+              createdBy: d.createdBy,
+            });
+          }
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setLocalCachedFieldWorkers(list);
+        onUpdate(list);
+      },
+      (err) => {
+        console.warn('Firestore fieldWorkers live sync notice:', err);
+        onUpdate(getLocalCachedFieldWorkers());
+      }
+    );
+    return unsubscribe;
+  } catch (e) {
+    console.warn('Failed to subscribe to fieldWorkers:', e);
+    return () => {};
+  }
+}
+
+export async function createFieldWorkerAccount(input: {
+  workerId: string;
+  name: string;
+  email: string;
+  phone: string;
+  department: string;
+  assignedArea: string;
+  password: string;
+  status?: 'Active' | 'Inactive';
+  createdBy?: string;
+}): Promise<FieldWorkerAccount> {
+  const cleanWorkerId = input.workerId.trim().toUpperCase();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const password = input.password;
+
+  if (!cleanWorkerId || !input.name.trim() || !cleanEmail || !input.phone.trim() || !password) {
+    throw new Error('All required field worker fields and password must be provided.');
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  const existing = getLocalCachedFieldWorkers();
+  const duplicate = existing.find(
+    (w) => w.workerId.toUpperCase() === cleanWorkerId || w.email.toLowerCase() === cleanEmail
+  );
+  if (duplicate) {
+    throw new Error(`A Field Worker with ID "${cleanWorkerId}" or Email "${cleanEmail}" already exists.`);
+  }
+
+  let firebaseUid: string | undefined;
+
+  // Create real Firebase Auth user via a secondary app instance so the current Official stays signed in
+  if (firebaseConfig.apiKey) {
+    let secondaryApp: FirebaseApp | null = null;
+    try {
+      const secondaryName = `WorkerProvisioner_${Date.now()}`;
+      secondaryApp = initializeApp(firebaseConfig, secondaryName);
+      const secondaryAuth = getAuth(secondaryApp);
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+      firebaseUid = cred.user.uid;
+      await signOut(secondaryAuth);
+    } catch (authErr: any) {
+      if (authErr?.code === 'auth/email-already-in-use') {
+        console.warn('Firebase Auth account already exists for worker email; linking worker profile.');
+      } else {
+        console.warn('Firebase Auth worker provisioning notice:', authErr?.message || authErr);
+      }
+    } finally {
+      if (secondaryApp) {
+        try {
+          await deleteApp(secondaryApp);
+        } catch {
+          // Ignore cleanup error
+        }
+      }
+    }
+  }
+
+  const passwordHash = await hashWorkerPassword(password, cleanWorkerId);
+
+  const workerAccount: FieldWorkerAccount = {
+    id: cleanWorkerId.replace(/[^a-zA-Z0-9_-]/g, '_'),
+    workerId: cleanWorkerId,
+    name: input.name.trim(),
+    email: cleanEmail,
+    phone: input.phone.trim(),
+    department: input.department.trim(),
+    assignedArea: input.assignedArea.trim(),
+    status: input.status || 'Active',
+    uid: firebaseUid,
+    passwordHash,
+    createdAt: new Date().toISOString(),
+    createdBy: input.createdBy,
+  };
+
+  setLocalCachedFieldWorkers([workerAccount, ...existing]);
+
+  if (db) {
+    const docRef = doc(db, 'fieldWorkers', workerAccount.id);
+    await setDoc(
+      docRef,
+      {
+        ...stripUndefinedFields(workerAccount),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  return workerAccount;
+}
+
+export async function updateFieldWorkerStatusInFirebase(
+  workerId: string,
+  status: 'Active' | 'Inactive'
+): Promise<void> {
+  const cleanId = workerId.trim().toUpperCase();
+  const existing = getLocalCachedFieldWorkers();
+  const updated = existing.map((w) =>
+    w.workerId.toUpperCase() === cleanId ? { ...w, status } : w
+  );
+  setLocalCachedFieldWorkers(updated);
+
+  if (!db) return;
+  try {
+    const docId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    await setDoc(
+      doc(db, 'fieldWorkers', docId),
+      { status, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (e) {
+    console.warn('Failed to update worker status in Firestore:', e);
+  }
+}
+
+export async function deleteFieldWorkerFromFirebase(workerId: string): Promise<void> {
+  const cleanId = workerId.trim().toUpperCase();
+  const existing = getLocalCachedFieldWorkers();
+  setLocalCachedFieldWorkers(existing.filter((w) => w.workerId.toUpperCase() !== cleanId));
+
+  if (!db) return;
+  try {
+    const docId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    await deleteDoc(doc(db, 'fieldWorkers', docId));
+  } catch (e) {
+    console.warn('Failed to delete field worker from Firestore:', e);
+  }
+}
+
+export async function authenticateFieldWorker(
+  identifier: string, // workerId OR email
+  password: string
+): Promise<FieldWorkerUser> {
+  const cleanIdentifier = identifier.trim().toLowerCase();
+  const cleanPassword = password;
+
+  if (!cleanIdentifier || !cleanPassword) {
+    throw new Error('Please enter your Worker ID (or Email) and Password.');
+  }
+
+  let candidates = getLocalCachedFieldWorkers();
+  let matchedWorker = candidates.find(
+    (w) =>
+      w.workerId.toLowerCase() === cleanIdentifier ||
+      w.email.toLowerCase() === cleanIdentifier
+  );
+
+  // Always check Firestore if not found locally or to get latest status
+  if (db) {
+    try {
+      const snapshot = await getDocs(collection(db, 'fieldWorkers'));
+      const remoteList: FieldWorkerAccount[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d && d.workerId) {
+          remoteList.push({
+            id: docSnap.id,
+            workerId: d.workerId,
+            name: d.name || '',
+            email: d.email || '',
+            phone: d.phone || '',
+            department: d.department || '',
+            assignedArea: d.assignedArea || '',
+            status: d.status === 'Inactive' ? 'Inactive' : 'Active',
+            uid: d.uid,
+            passwordHash: d.passwordHash,
+            createdAt: d.createdAt || new Date().toISOString(),
+            createdBy: d.createdBy,
+          });
+        }
+      });
+      if (remoteList.length > 0) {
+        setLocalCachedFieldWorkers(remoteList);
+        const remoteMatch = remoteList.find(
+          (w) =>
+            w.workerId.toLowerCase() === cleanIdentifier ||
+            w.email.toLowerCase() === cleanIdentifier
+        );
+        if (remoteMatch) matchedWorker = remoteMatch;
+      }
+    } catch (e) {
+      console.warn('Firestore worker lookup notice:', e);
+    }
+  }
+
+  if (!matchedWorker) {
+    throw new Error('Field Worker account not found. Contact a Municipal Official to create your account.');
+  }
+
+  if (matchedWorker.status !== 'Active') {
+    throw new Error('This Field Worker account is currently Inactive. Please contact your Municipal Official.');
+  }
+
+  let authenticated = false;
+  let fbUid = matchedWorker.uid;
+
+  if (auth && matchedWorker.email) {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, matchedWorker.email, cleanPassword);
+      authenticated = true;
+      fbUid = cred.user.uid;
+    } catch (authErr: any) {
+      if (authErr?.code === 'auth/wrong-password' || authErr?.code === 'auth/invalid-credential') {
+        throw new Error('Incorrect password. Please check your Field Worker credentials.');
+      }
+      // If user wasn't in Firebase Auth (e.g. offline-created), check hashed password
+    }
+  }
+
+  if (!authenticated) {
+    if (matchedWorker.passwordHash) {
+      const candidateHash = await hashWorkerPassword(cleanPassword, matchedWorker.workerId);
+      if (candidateHash === matchedWorker.passwordHash) {
+        authenticated = true;
+      }
+    }
+  }
+
+  if (!authenticated) {
+    throw new Error('Invalid Worker ID / Email or Password.');
+  }
+
+  return {
+    role: 'worker',
+    workerId: matchedWorker.workerId,
+    name: matchedWorker.name,
+    email: matchedWorker.email,
+    phone: matchedWorker.phone,
+    department: matchedWorker.department,
+    assignedArea: matchedWorker.assignedArea,
+    status: matchedWorker.status,
+    uid: fbUid,
+  };
+}
+
+export async function assignFieldWorkerToComplaint(params: {
+  complaintId: string;
+  worker: FieldWorkerAccount;
+  officialId: string;
+  officialName: string;
+  instructions?: string;
+}): Promise<void> {
+  const { complaintId, worker, officialId, officialName, instructions } = params;
+  if (worker.status !== 'Active') {
+    throw new Error('Cannot assign an inactive Field Worker.');
+  }
+
+  const now = new Date().toISOString();
+  const existing = getLocalCachedComplaints();
+  const target = existing.find((c) => c.complaintId === complaintId);
+  const existingLogs: WorkerUpdateLog[] = Array.isArray(target?.workerUpdateLogs)
+    ? target!.workerUpdateLogs!
+    : [];
+
+  const newLog: WorkerUpdateLog = {
+    id: `LOG-${Date.now()}`,
+    action: `Assigned to Field Worker ${worker.name} (${worker.workerId})`,
+    status: 'Assigned',
+    remarks: instructions?.trim() || 'Dispatched for field inspection and resolution.',
+    updatedBy: `${officialName} (${officialId})`,
+    updatedByRole: 'official',
+    timestamp: now,
+  };
+
+  const updates: Partial<Complaint> = {
+    assignedWorkerId: worker.workerId,
+    assignedWorkerName: worker.name,
+    assignedWorkerPhone: worker.phone,
+    assignedWorkerDepartment: worker.department,
+    assignedByOfficialId: officialId,
+    assignedByOfficialName: officialName,
+    assignedAt: now,
+    officialInstructions: instructions?.trim() || '',
+    workerStatus: 'Assigned',
+    workerRejectedAt: '',
+    workerRejectionReason: '',
+    officialReviewStatus: undefined,
+    officialReviewNotes: '',
+    workerUpdateLogs: [newLog, ...existingLogs],
+    lastUpdated: now,
+  };
+
+  const updatedList = existing.map((c) =>
+    c.complaintId === complaintId ? { ...c, ...updates } : c
+  );
+  setLocalCachedComplaints(updatedList);
+
+  if (!db) return;
+
+  const firestorePayload: Record<string, any> = {
+    ...stripUndefinedFields(updates),
+    officialReviewStatus: null,
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(doc(db, 'complaints', complaintId), firestorePayload, { merge: true });
+}
+
+export async function updateComplaintWorkerProgress(params: {
+  complaintId: string;
+  workerId: string;
+  workerName: string;
+  updates: Partial<Complaint>;
+  logAction: string;
+  logStatus: WorkerAssignmentStatus | string;
+  logRemarks?: string;
+}): Promise<void> {
+  const { complaintId, workerId, workerName, updates, logAction, logStatus, logRemarks } = params;
+
+  const existing = getLocalCachedComplaints();
+  const target = existing.find((c) => c.complaintId === complaintId);
+
+  if (!target || target.assignedWorkerId !== workerId) {
+    throw new Error('Authorization denied: You can only update complaints assigned to you.');
+  }
+
+  // Enforce RBAC: Workers can NEVER mark a complaint as officially Resolved
+  const sanitizedUpdates: Partial<Complaint> = { ...updates };
+  if (sanitizedUpdates.status === 'Resolved') {
+    delete sanitizedUpdates.status;
+  }
+
+  const now = new Date().toISOString();
+  const existingLogs: WorkerUpdateLog[] = Array.isArray(target.workerUpdateLogs)
+    ? target.workerUpdateLogs
+    : [];
+
+  const newLog: WorkerUpdateLog = {
+    id: `LOG-${Date.now()}`,
+    action: logAction,
+    status: String(logStatus),
+    remarks: logRemarks?.trim() || undefined,
+    updatedBy: `${workerName} (${workerId})`,
+    updatedByRole: 'worker',
+    timestamp: now,
+  };
+
+  const finalUpdates: Partial<Complaint> = {
+    ...sanitizedUpdates,
+    workerUpdateLogs: [newLog, ...existingLogs],
+    lastUpdated: now,
+  };
+
+  const updatedList = existing.map((c) =>
+    c.complaintId === complaintId ? { ...c, ...finalUpdates } : c
+  );
+  setLocalCachedComplaints(updatedList);
+
+  if (!db) return;
+
+  await setDoc(
+    doc(db, 'complaints', complaintId),
+    {
+      ...stripUndefinedFields(finalUpdates),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export async function reviewWorkerProgressInFirebase(params: {
+  complaintId: string;
+  officialId: string;
+  officialName: string;
+  decision: 'Approved' | 'Rejected';
+  reviewNotes: string;
+  markComplaintResolved?: boolean;
+}): Promise<void> {
+  const {
+    complaintId,
+    officialId,
+    officialName,
+    decision,
+    reviewNotes,
+    markComplaintResolved,
+  } = params;
+
+  const now = new Date().toISOString();
+  const existing = getLocalCachedComplaints();
+  const target = existing.find((c) => c.complaintId === complaintId);
+  const existingLogs: WorkerUpdateLog[] = Array.isArray(target?.workerUpdateLogs)
+    ? target!.workerUpdateLogs!
+    : [];
+
+  const nextWorkerStatus: WorkerAssignmentStatus =
+    decision === 'Approved' ? 'Approved' : 'Changes Requested';
+
+  const newLog: WorkerUpdateLog = {
+    id: `LOG-${Date.now()}`,
+    action:
+      decision === 'Approved'
+        ? markComplaintResolved
+          ? 'Official Approved Work & Marked Complaint Resolved'
+          : 'Official Approved Field Work Report'
+        : 'Official Requested Rework / Rejected Field Report',
+    status: nextWorkerStatus,
+    remarks: reviewNotes.trim() || undefined,
+    updatedBy: `${officialName} (${officialId})`,
+    updatedByRole: 'official',
+    timestamp: now,
+  };
+
+  const updates: Partial<Complaint> = {
+    workerStatus: nextWorkerStatus,
+    officialReviewStatus: decision,
+    officialReviewNotes: reviewNotes.trim(),
+    officialReviewedAt: now,
+    officialReviewedBy: `${officialName} (${officialId})`,
+    workerUpdateLogs: [newLog, ...existingLogs],
+    lastUpdated: now,
+    ...(decision === 'Approved' && markComplaintResolved
+      ? {
+          status: 'Resolved' as const,
+          resolutionRemark:
+            reviewNotes.trim() ||
+            target?.workerWorkPerformed ||
+            'Field work verified and complaint resolved by Municipal Official.',
+          adminNotes:
+            reviewNotes.trim() ||
+            target?.workerWorkPerformed ||
+            'Field work verified and complaint resolved by Municipal Official.',
+        }
+      : decision === 'Rejected'
+      ? { status: 'In Progress' as const }
+      : {}),
+  };
+
+  const updatedList = existing.map((c) =>
+    c.complaintId === complaintId ? { ...c, ...updates } : c
+  );
+  setLocalCachedComplaints(updatedList);
+
+  if (!db) return;
+
+  await setDoc(
+    doc(db, 'complaints', complaintId),
+    {
+      ...stripUndefinedFields(updates),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+async function compressImageToBlobAndDataUrl(
+  file: File
+): Promise<{ blob: Blob; dataUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxDim = 960;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve({ blob, dataUrl });
+            } else {
+              resolve({ blob: file, dataUrl });
+            }
+          },
+          'image/jpeg',
+          0.72
+        );
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadWorkPhotoToFirebase(
+  complaintId: string,
+  photoType: 'before' | 'after',
+  file: File
+): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please upload a valid image file (JPG, PNG, WebP).');
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('Image size must be under 8 MB.');
+  }
+
+  const { blob, dataUrl } = await compressImageToBlobAndDataUrl(file);
+
+  if (storage) {
+    try {
+      const path = `work_photos/${complaintId}/${photoType}_${Date.now()}.jpg`;
+      const refObj = storageRef(storage, path);
+
+      const uploadWithTimeout = Promise.race([
+        uploadBytes(refObj, blob, { contentType: 'image/jpeg' }).then(() =>
+          getDownloadURL(refObj)
+        ),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Storage upload timed out')), 10000)
+        ),
+      ]);
+
+      const downloadUrl = await uploadWithTimeout;
+      return downloadUrl;
+    } catch (err) {
+      console.warn(
+        'Firebase Storage upload unavailable (using compressed Firestore-safe image data):',
+        err
+      );
+    }
+  }
+
+  return dataUrl;
+}
+

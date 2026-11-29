@@ -12,8 +12,9 @@ import {
   LogOut,
   Terminal,
   LayoutDashboard,
+  HardHat,
 } from 'lucide-react';
-import { ActiveTab, AuthUser, UserRole, ConsumerUser, OfficialUser } from '../types';
+import { ActiveTab, AuthUser, UserRole, ConsumerUser, OfficialUser, FieldWorkerUser } from '../types';
 import { ComplainXLogo } from './ComplainXLogo';
 
 interface NavbarProps {
@@ -47,6 +48,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           },
         ]
       : []),
+    ...(authUser?.role === 'worker'
+      ? [
+          {
+            id: 'worker_dashboard' as ActiveTab,
+            label: 'Worker Dashboard',
+            icon: HardHat,
+          },
+        ]
+      : []),
     { id: 'home', label: 'Home', icon: Building2 },
     { id: 'submit', label: 'Submit Complaint', icon: PlusCircle },
     { id: 'track', label: 'Track Complaint', icon: Search },
@@ -77,7 +87,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Action Links: Developer Console & Logins */}
           <div className="flex items-center gap-1 sm:gap-2">
-            {/* Requested Official login | Consumer login */}
+            {/* Requested Official login | Worker login | Consumer login */}
             {!authUser ? (
               <div className="flex items-center font-medium">
                 <button
@@ -89,7 +99,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
                   <span>Official login</span>
                 </button>
-                <span className="text-slate-600 font-bold px-1 select-none">|</span>
+                <span className="text-slate-600 font-bold px-0.5 select-none">|</span>
+                <button
+                  id="topbar-worker-login"
+                  type="button"
+                  onClick={() => onOpenAuth('worker')}
+                  className="px-2 sm:px-2.5 py-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <HardHat className="w-3.5 h-3.5 text-teal-400" />
+                  <span>Worker login</span>
+                </button>
+                <span className="text-slate-600 font-bold px-0.5 select-none">|</span>
                 <button
                   id="topbar-consumer-login"
                   type="button"
@@ -110,6 +130,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                       ({(authUser as ConsumerUser).consumerId || 'Citizen'})
                     </span>
                   </div>
+                ) : authUser.role === 'worker' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleNavClick('worker_dashboard')}
+                    className="flex items-center gap-1.5 text-teal-300 hover:text-white font-medium cursor-pointer transition-colors"
+                    title="Open Field Worker Dashboard"
+                  >
+                    <HardHat className="w-3.5 h-3.5 text-teal-400" />
+                    <span className="truncate max-w-[110px] sm:max-w-xs">{authUser.name}</span>
+                    <span className="px-1.5 py-0.2 rounded-sm bg-teal-500/30 text-teal-200 text-[10px] uppercase font-bold border border-teal-400/30 hidden sm:inline">
+                      {(authUser as FieldWorkerUser).workerId || 'FIELD'}
+                    </span>
+                  </button>
                 ) : (
                   <button
                     type="button"
@@ -171,6 +204,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 const isOfficialDash = item.id === 'official_dashboard';
+                const isWorkerDash = item.id === 'worker_dashboard';
 
                 return (
                   <button
@@ -182,17 +216,40 @@ export const Navbar: React.FC<NavbarProps> = ({
                       isActive
                         ? isOfficialDash
                           ? 'bg-indigo-900 text-white font-bold shadow-xs'
+                          : isWorkerDash
+                          ? 'bg-teal-900 text-white font-bold shadow-xs'
                           : 'bg-blue-50 text-blue-700 font-semibold'
                         : isOfficialDash
                         ? 'text-indigo-900 bg-indigo-50 hover:bg-indigo-100 font-bold border border-indigo-200'
+                        : isWorkerDash
+                        ? 'text-teal-900 bg-teal-50 hover:bg-teal-100 font-bold border border-teal-200'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
-                    <Icon className={`w-4 h-4 ${isActive ? (isOfficialDash ? 'text-amber-400' : 'text-blue-600') : isOfficialDash ? 'text-indigo-600' : 'text-slate-400'}`} />
+                    <Icon
+                      className={`w-4 h-4 ${
+                        isActive
+                          ? isOfficialDash
+                            ? 'text-amber-400'
+                            : isWorkerDash
+                            ? 'text-teal-300'
+                            : 'text-blue-600'
+                          : isOfficialDash
+                          ? 'text-indigo-600'
+                          : isWorkerDash
+                          ? 'text-teal-600'
+                          : 'text-slate-400'
+                      }`}
+                    />
                     <span>{item.label}</span>
                     {isOfficialDash && (
                       <span className="text-[10px] bg-amber-400 text-indigo-950 font-black px-1.5 py-0.2 rounded uppercase">
                         Gov
+                      </span>
+                    )}
+                    {isWorkerDash && (
+                      <span className="text-[10px] bg-teal-500 text-white font-black px-1.5 py-0.2 rounded uppercase">
+                        Field
                       </span>
                     )}
                     {item.id === 'complaints' && complaintCount > 0 && (
@@ -219,20 +276,30 @@ export const Navbar: React.FC<NavbarProps> = ({
                     id="nav-official-login-btn"
                     type="button"
                     onClick={() => onOpenAuth('official')}
-                    className="px-2.5 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-white rounded-md transition-colors flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-1 text-indigo-700 hover:text-indigo-900 hover:bg-white rounded-md transition-colors flex items-center gap-1 cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Official login</span>
+                    <span>Official</span>
+                  </button>
+                  <span className="text-slate-300 font-normal px-0.5">|</span>
+                  <button
+                    id="nav-worker-login-btn"
+                    type="button"
+                    onClick={() => onOpenAuth('worker')}
+                    className="px-2 py-1 text-teal-700 hover:text-teal-900 hover:bg-white rounded-md transition-colors flex items-center gap-1 cursor-pointer"
+                  >
+                    <HardHat className="w-3.5 h-3.5 text-teal-600" />
+                    <span>Worker</span>
                   </button>
                   <span className="text-slate-300 font-normal px-0.5">|</span>
                   <button
                     id="nav-consumer-login-btn"
                     type="button"
                     onClick={() => onOpenAuth('consumer')}
-                    className="px-2.5 py-1 text-blue-700 hover:text-blue-900 hover:bg-white rounded-md transition-colors flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-1 text-blue-700 hover:text-blue-900 hover:bg-white rounded-md transition-colors flex items-center gap-1 cursor-pointer"
                   >
                     <User className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Consumer login</span>
+                    <span>Citizen</span>
                   </button>
                 </div>
               ) : (
@@ -242,6 +309,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <User className="w-3.5 h-3.5 text-blue-600" />
                       <span className="font-semibold text-slate-800">{authUser.name}</span>
                     </div>
+                  ) : authUser.role === 'worker' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick('worker_dashboard')}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-xs transition-colors cursor-pointer"
+                      title="Click to open Field Worker Dashboard"
+                    >
+                      <HardHat className="w-3.5 h-3.5 text-teal-600" />
+                      <span className="font-semibold text-teal-900">{authUser.name}</span>
+                      <span className="bg-teal-600 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-sm">
+                        FIELD
+                      </span>
+                    </button>
                   ) : (
                     <button
                       type="button"
@@ -311,7 +391,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="lg:hidden border-b border-slate-200 bg-white px-4 pt-3 pb-5 space-y-2 shadow-lg">
           {/* Mobile Login Row */}
           {!authUser ? (
-            <div className="grid grid-cols-2 gap-2 pb-2 border-b border-slate-100">
+            <div className="grid grid-cols-3 gap-2 pb-2 border-b border-slate-100">
               <button
                 id="mobile-official-login"
                 type="button"
@@ -319,10 +399,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setMobileMenuOpen(false);
                   onOpenAuth('official');
                 }}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-50 text-indigo-800 text-xs font-semibold border border-indigo-200"
+                className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-indigo-50 text-indigo-800 text-xs font-semibold border border-indigo-200"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Official login</span>
+                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>Official</span>
+              </button>
+
+              <button
+                id="mobile-worker-login"
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenAuth('worker');
+                }}
+                className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-teal-50 text-teal-800 text-xs font-semibold border border-teal-200"
+              >
+                <HardHat className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                <span>Worker</span>
               </button>
 
               <button
@@ -332,10 +425,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setMobileMenuOpen(false);
                   onOpenAuth('consumer');
                 }}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-blue-50 text-blue-800 text-xs font-semibold border border-blue-200"
+                className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-blue-50 text-blue-800 text-xs font-semibold border border-blue-200"
               >
-                <User className="w-3.5 h-3.5 text-blue-600" />
-                <span>Consumer login</span>
+                <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>Consumer</span>
               </button>
             </div>
           ) : (
@@ -343,6 +436,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="flex items-center gap-2">
                 {authUser.role === 'consumer' ? (
                   <User className="w-4 h-4 text-blue-600" />
+                ) : authUser.role === 'worker' ? (
+                  <HardHat className="w-4 h-4 text-teal-600" />
                 ) : (
                   <ShieldCheck className="w-4 h-4 text-indigo-600" />
                 )}
@@ -351,6 +446,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="text-[11px] text-slate-500">
                     {authUser.role === 'consumer'
                       ? `Consumer ID: ${(authUser as ConsumerUser).consumerId || 'Citizen'}`
+                      : authUser.role === 'worker'
+                      ? `Worker ID: ${(authUser as FieldWorkerUser).workerId} • ${(authUser as FieldWorkerUser).assignedArea}`
                       : `Official: ${(authUser as OfficialUser).designation || 'Officer'}`}
                   </div>
                 </div>

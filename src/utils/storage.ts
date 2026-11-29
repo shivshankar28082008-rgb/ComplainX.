@@ -39,7 +39,7 @@ export function getStoredAuthUser(): AuthUser | null {
     if (
       parsed &&
       typeof parsed === 'object' &&
-      (parsed.role === 'consumer' || parsed.role === 'official')
+      (parsed.role === 'consumer' || parsed.role === 'official' || parsed.role === 'worker')
     ) {
       return parsed as AuthUser;
     }

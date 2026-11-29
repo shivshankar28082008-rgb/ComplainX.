@@ -28,6 +28,15 @@ import {
   ArrowUpDown,
   BadgeAlert,
   SlidersHorizontal,
+  HardHat,
+  UserPlus,
+  History,
+  ThumbsUp,
+  ThumbsDown,
+  Power,
+  Trash2,
+  ClipboardCheck,
+  Loader2,
 } from 'lucide-react';
 import {
   Complaint,
@@ -35,9 +44,19 @@ import {
   ComplaintPriority,
   ComplaintStatus,
   OfficialUser,
+  FieldWorkerAccount,
 } from '../types';
 import { CategoryBadge, StatusBadge, PriorityBadge } from './ComplaintBadges';
-import { updateComplaintOfficialDetailsInFirebase, updateComplaintStatusInFirebase } from '../lib/firebase';
+import {
+  updateComplaintOfficialDetailsInFirebase,
+  updateComplaintStatusInFirebase,
+  subscribeToFieldWorkers,
+  createFieldWorkerAccount,
+  updateFieldWorkerStatusInFirebase,
+  deleteFieldWorkerFromFirebase,
+  assignFieldWorkerToComplaint,
+  reviewWorkerProgressInFirebase,
+} from '../lib/firebase';
 
 interface OfficialDashboardViewProps {
   officialUser: OfficialUser | null;
@@ -58,8 +77,10 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
   onRefreshFromFirebase,
   onSelectComplaintToTrack,
 }) => {
-  // Navigation sub-tab within Official Dashboard: complaints list vs citizen directory
-  const [activeSubTab, setActiveSubTab] = useState<'grievances' | 'citizens'>('grievances');
+  // Navigation sub-tab within Official Dashboard
+  const [activeSubTab, setActiveSubTab] = useState<
+    'grievances' | 'worker_progress' | 'field_workers' | 'citizens'
+  >('grievances');
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState('');
@@ -78,6 +99,44 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
   // Quick Citizen Contact Modal State
   const [contactCitizenComplaint, setContactCitizenComplaint] = useState<Complaint | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+
+  // Field Workers & Assignment State
+  const [fieldWorkers, setFieldWorkers] = useState<FieldWorkerAccount[]>([]);
+  const [assignSelection, setAssignSelection] = useState<Record<string, string>>({});
+  const [assignInstructions, setAssignInstructions] = useState<Record<string, string>>({});
+  const [assigningComplaintId, setAssigningComplaintId] = useState<string | null>(null);
+  const [assignFeedback, setAssignFeedback] = useState<Record<string, string>>({});
+
+  // Field Worker Creation Form State
+  const [fwId, setFwId] = useState(() => 'WRK-' + Math.floor(100 + Math.random() * 900));
+  const [fwName, setFwName] = useState('');
+  const [fwEmail, setFwEmail] = useState('');
+  const [fwPhone, setFwPhone] = useState('');
+  const [fwDepartment, setFwDepartment] = useState('Public Works & Infrastructure');
+  const [fwAssignedArea, setFwAssignedArea] = useState('');
+  const [fwPassword, setFwPassword] = useState('');
+  const [fwStatus, setFwStatus] = useState<'Active' | 'Inactive'>('Active');
+  const [fwError, setFwError] = useState('');
+  const [fwSuccess, setFwSuccess] = useState('');
+  const [isCreatingWorker, setIsCreatingWorker] = useState(false);
+
+  // Field Worker Progress Review Modal State
+  const [reviewTarget, setReviewTarget] = useState<Complaint | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'Approved' | 'Rejected'>('Approved');
+  const [reviewNotes, setReviewNotes] = useState('');
+  const [markResolvedOnApprove, setMarkResolvedOnApprove] = useState(true);
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [officialPreviewPhoto, setOfficialPreviewPhoto] = useState<{
+    url: string;
+    label: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    const unsub = subscribeToFieldWorkers((list) => {
+      setFieldWorkers(list);
+    });
+    return () => unsub();
+  }, []);
 
   // Officer identity defaults if viewer logged in via another session
   const officerName = officialUser?.name || 'Municipal Officer';
@@ -248,6 +307,141 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
       console.error('Failed to save ATR:', err);
     } finally {
       setIsSavingAtr(false);
+    }
+  };
+
+  // Active Field Workers for Assignment Dropdown
+  const activeFieldWorkers = useMemo(
+    () => fieldWorkers.filter((w) => w.status === 'Active'),
+    [fieldWorkers]
+  );
+
+  // Complaints with Field Worker Assignment / Progress
+  const workerTrackedComplaints = useMemo(() => {
+    const q = (searchTerm || '').trim().toLowerCase();
+    return complaints.filter((c) => {
+      if (!c || !c.assignedWorkerId) return false;
+      if (!q) return true;
+      return (
+        c.complaintId.toLowerCase().includes(q) ||
+        (c.assignedWorkerName || '').toLowerCase().includes(q) ||
+        (c.assignedWorkerId || '').toLowerCase().includes(q) ||
+        c.title.toLowerCase().includes(q) ||
+        c.location.toLowerCase().includes(q)
+      );
+    });
+  }, [complaints, searchTerm]);
+
+  const pendingReviewCount = useMemo(
+    () =>
+      complaints.filter(
+        (c) => c.workerStatus === 'Submitted for Review' || c.officialReviewStatus === 'Pending Review'
+      ).length,
+    [complaints]
+  );
+
+  // Assign Field Worker to Complaint
+  const handleAssignWorker = async (complaint: Complaint) => {
+    const selectedId = assignSelection[complaint.complaintId] || complaint.assignedWorkerId || '';
+    const worker = fieldWorkers.find((w) => w.workerId === selectedId);
+    if (!worker) {
+      setAssignFeedback((prev) => ({
+        ...prev,
+        [complaint.complaintId]: 'Please select an active Field Worker.',
+      }));
+      return;
+    }
+
+    setAssigningComplaintId(complaint.complaintId);
+    setAssignFeedback((prev) => ({ ...prev, [complaint.complaintId]: '' }));
+    try {
+      await assignFieldWorkerToComplaint({
+        complaintId: complaint.complaintId,
+        worker,
+        officialId: officerId,
+        officialName: officerName,
+        instructions: assignInstructions[complaint.complaintId] || '',
+      });
+      setAssignFeedback((prev) => ({
+        ...prev,
+        [complaint.complaintId]: `Assigned to ${worker.name} (${worker.workerId}).`,
+      }));
+      setAssignInstructions((prev) => ({ ...prev, [complaint.complaintId]: '' }));
+    } catch (err: any) {
+      setAssignFeedback((prev) => ({
+        ...prev,
+        [complaint.complaintId]: err?.message || 'Failed to assign worker.',
+      }));
+    } finally {
+      setAssigningComplaintId(null);
+    }
+  };
+
+  // Create Field Worker Account
+  const handleCreateFieldWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFwError('');
+    setFwSuccess('');
+    setIsCreatingWorker(true);
+    try {
+      const created = await createFieldWorkerAccount({
+        workerId: fwId,
+        name: fwName,
+        email: fwEmail,
+        phone: fwPhone,
+        department: fwDepartment,
+        assignedArea: fwAssignedArea,
+        password: fwPassword,
+        status: fwStatus,
+        createdBy: officerId,
+      });
+      setFwSuccess(
+        `Field Worker account ${created.workerId} (${created.name}) created and synced with Firebase.`
+      );
+      setFwId('WRK-' + Math.floor(100 + Math.random() * 900));
+      setFwName('');
+      setFwEmail('');
+      setFwPhone('');
+      setFwAssignedArea('');
+      setFwPassword('');
+      setFwStatus('Active');
+    } catch (err: any) {
+      setFwError(err?.message || 'Failed to create Field Worker account.');
+    } finally {
+      setIsCreatingWorker(false);
+    }
+  };
+
+  // Open Official Review Modal
+  const openReviewModal = (complaint: Complaint, defaultDecision: 'Approved' | 'Rejected') => {
+    setReviewTarget(complaint);
+    setReviewDecision(defaultDecision);
+    setReviewNotes(complaint.officialReviewNotes || '');
+    setMarkResolvedOnApprove(defaultDecision === 'Approved');
+  };
+
+  // Submit Official Review of Field Worker Report
+  const handleSubmitWorkerReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewTarget) return;
+    setIsSubmittingReview(true);
+    try {
+      await reviewWorkerProgressInFirebase({
+        complaintId: reviewTarget.complaintId,
+        officialId: officerId,
+        officialName: officerName,
+        decision: reviewDecision,
+        reviewNotes,
+        markComplaintResolved: reviewDecision === 'Approved' && markResolvedOnApprove,
+      });
+      if (reviewDecision === 'Approved' && markResolvedOnApprove) {
+        onUpdateStatus(reviewTarget.complaintId, 'Resolved');
+      }
+      setReviewTarget(null);
+    } catch (err) {
+      console.error('Failed to submit worker review:', err);
+    } finally {
+      setIsSubmittingReview(false);
     }
   };
 
@@ -463,13 +657,13 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
 
       {/* Main Content Area with Sub-Tabs */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-        {/* Navigation Sub-Tabs: Grievances vs Citizens */}
+        {/* Navigation Sub-Tabs: Grievances, Field Worker Progress, Field Workers, Citizens */}
         <div className="border-b border-slate-200 bg-slate-50/80 px-4 sm:px-6 pt-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto">
             <button
               type="button"
               onClick={() => setActiveSubTab('grievances')}
-              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
+              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
                 activeSubTab === 'grievances'
                   ? 'bg-white text-indigo-900 border-indigo-600 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-100'
@@ -484,8 +678,45 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveSubTab('worker_progress')}
+              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                activeSubTab === 'worker_progress'
+                  ? 'bg-white text-indigo-900 border-indigo-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-100'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4 text-teal-600" />
+              <span>Field Worker Progress</span>
+              <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-xs font-bold">
+                {workerTrackedComplaints.length}
+              </span>
+              {pendingReviewCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">
+                  {pendingReviewCount} Review
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('field_workers')}
+              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                activeSubTab === 'field_workers'
+                  ? 'bg-white text-indigo-900 border-indigo-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-100'
+              }`}
+            >
+              <HardHat className="w-4 h-4 text-emerald-600" />
+              <span>Field Workers</span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
+                {fieldWorkers.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveSubTab('citizens')}
-              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
+              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
                 activeSubTab === 'citizens'
                   ? 'bg-white text-indigo-900 border-indigo-600 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-100'
@@ -520,6 +751,10 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
                 placeholder={
                   activeSubTab === 'grievances'
                     ? "Search citizen name, phone number, complaint ID (e.g. CMP1001), locality, keyword..."
+                    : activeSubTab === 'worker_progress'
+                    ? "Search assigned complaint ID, field worker name or ID, location..."
+                    : activeSubTab === 'field_workers'
+                    ? "Search field workers..."
                     : "Search citizen directory by name, mobile, email, or ward..."
                 }
                 className="w-full pl-10 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
@@ -806,6 +1041,146 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Assign Field Worker & Live Field Worker Progress Summary */}
+                    <div className="mt-2 mb-3 p-3.5 rounded-xl bg-teal-50/50 border border-teal-200/80 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-teal-900 flex items-center gap-1.5">
+                          <HardHat className="w-4 h-4 text-teal-700" />
+                          <span>Assign Field Worker</span>
+                        </span>
+                        {c.assignedWorkerName && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-100 text-teal-900 text-[11px] font-bold border border-teal-300">
+                            <span>Assigned: {c.assignedWorkerName} ({c.assignedWorkerId})</span>
+                            {c.workerStatus && (
+                              <span className="px-1.5 py-0.2 rounded bg-white text-teal-800 text-[10px]">
+                                {c.workerStatus}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      {activeFieldWorkers.length === 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200">
+                          <span>No active Field Workers registered yet.</span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveSubTab('field_workers')}
+                            className="text-teal-700 hover:text-teal-900 font-bold underline cursor-pointer"
+                          >
+                            + Create Field Worker Account
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                          <div className="md:col-span-5">
+                            <select
+                              value={
+                                assignSelection[c.complaintId] ??
+                                c.assignedWorkerId ??
+                                ''
+                              }
+                              onChange={(e) =>
+                                setAssignSelection((prev) => ({
+                                  ...prev,
+                                  [c.complaintId]: e.target.value,
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                            >
+                              <option value="">Select Field Worker...</option>
+                              {activeFieldWorkers.map((w) => (
+                                <option key={w.workerId} value={w.workerId}>
+                                  {w.name} ({w.workerId}) — {w.department} • {w.assignedArea}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="md:col-span-5">
+                            <input
+                              type="text"
+                              value={assignInstructions[c.complaintId] ?? ''}
+                              onChange={(e) =>
+                                setAssignInstructions((prev) => ({
+                                  ...prev,
+                                  [c.complaintId]: e.target.value,
+                                }))
+                              }
+                              placeholder="Official instructions for worker (optional)..."
+                              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                            />
+                          </div>
+
+                          <div className="md:col-span-2">
+                            <button
+                              type="button"
+                              disabled={assigningComplaintId === c.complaintId}
+                              onClick={() => handleAssignWorker(c)}
+                              className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {assigningComplaintId === c.complaintId
+                                ? 'Assigning...'
+                                : c.assignedWorkerId
+                                ? 'Reassign'
+                                : 'Assign'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {assignFeedback[c.complaintId] && (
+                        <div className="text-[11px] font-semibold text-teal-800">
+                          {assignFeedback[c.complaintId]}
+                        </div>
+                      )}
+
+                      {/* Compact Field Worker Progress Preview inside Card */}
+                      {c.assignedWorkerId && (
+                        <div className="pt-2 border-t border-teal-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-3 text-slate-600 text-[11px]">
+                            {c.assignedAt && (
+                              <span>Assigned: {new Date(c.assignedAt).toLocaleString()}</span>
+                            )}
+                            {c.workerAcceptedAt && (
+                              <span className="text-emerald-700 font-semibold">
+                                Accepted: {new Date(c.workerAcceptedAt).toLocaleString()}
+                              </span>
+                            )}
+                            {c.workerStartedAt && (
+                              <span className="text-blue-700 font-semibold">
+                                Started: {new Date(c.workerStartedAt).toLocaleString()}
+                              </span>
+                            )}
+                            {typeof c.workerProgressPercent === 'number' && (
+                              <span className="font-mono font-bold text-teal-800">
+                                Progress: {c.workerProgressPercent}%
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setActiveSubTab('worker_progress')}
+                              className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                            >
+                              View Field Worker Progress
+                            </button>
+                            {c.workerStatus === 'Submitted for Review' && (
+                              <button
+                                type="button"
+                                onClick={() => openReviewModal(c, 'Approved')}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Review Work Report
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     {/* Bottom Row: Official Authority Controls */}
                     <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                       {/* Quick Status Buttons */}
@@ -882,6 +1257,461 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* SUB-TAB 2: FIELD WORKER PROGRESS */}
+        {activeSubTab === 'worker_progress' && (
+          <div className="p-4 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <ClipboardCheck className="w-5 h-5 text-teal-600" />
+                  <span>Field Worker Progress & Work Verification</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Real-time updates from assigned field workers, including acceptance, start times, site work logs, before/after photographs, and completion reports. Only Officials can mark complaints as Resolved.
+                </p>
+              </div>
+            </div>
+
+            {workerTrackedComplaints.length === 0 ? (
+              <div className="text-center py-14 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300">
+                <HardHat className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-bold text-slate-700">No Assigned Field Work Yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Assign a Field Worker from the Public Grievance Records tab to monitor live field progress here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {workerTrackedComplaints.map((c) => (
+                  <div
+                    key={c.complaintId}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-2xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200">
+                          #{c.complaintId}
+                        </span>
+                        <CategoryBadge category={c.category} size="sm" />
+                        <StatusBadge status={c.status} size="sm" />
+                        <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-xs font-bold">
+                          Worker: {c.assignedWorkerName} ({c.assignedWorkerId})
+                        </span>
+                      </div>
+
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">
+                        Worker Status: {c.workerStatus || 'Assigned'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                      <div className="space-y-2 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+                        <div className="font-bold text-slate-900 text-sm">{c.title}</div>
+                        <div className="text-slate-600">{c.location}</div>
+                        <div className="pt-2 border-t border-slate-200 space-y-1 text-[11px] text-slate-600">
+                          <div>
+                            <strong>Assigned By:</strong> {c.assignedByOfficialName || officerName} ({c.assignedByOfficialId || officerId})
+                          </div>
+                          {c.assignedAt && (
+                            <div>
+                              <strong>Assigned At:</strong> {new Date(c.assignedAt).toLocaleString()}
+                            </div>
+                          )}
+                          {c.workerAcceptedAt && (
+                            <div className="text-emerald-700">
+                              <strong>Accepted At:</strong> {new Date(c.workerAcceptedAt).toLocaleString()}
+                            </div>
+                          )}
+                          {c.workerStartedAt && (
+                            <div className="text-blue-700">
+                              <strong>Work Started:</strong> {new Date(c.workerStartedAt).toLocaleString()}
+                            </div>
+                          )}
+                          {c.workerReportSubmittedAt && (
+                            <div className="text-indigo-700">
+                              <strong>Report Submitted:</strong> {new Date(c.workerReportSubmittedAt).toLocaleString()}
+                            </div>
+                          )}
+                          {c.workerRejectedAt && (
+                            <div className="text-rose-700">
+                              <strong>Rejected At:</strong> {new Date(c.workerRejectedAt).toLocaleString()} — {c.workerRejectionReason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-2 space-y-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-800">Work Performed & Report</span>
+                          <span className="font-mono font-bold text-teal-700">
+                            {c.workerProgressPercent ?? 0}% Complete
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-teal-600"
+                            style={{ width: `${c.workerProgressPercent ?? 0}%` }}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                            <span className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                              Work Performed
+                            </span>
+                            <p className="text-slate-800">
+                              {c.workerWorkPerformed || 'No work report logged yet.'}
+                            </p>
+                          </div>
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                            <span className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                              Worker Remarks
+                            </span>
+                            <p className="text-slate-700 italic">
+                              {c.workerRemarks ? `"${c.workerRemarks}"` : 'No remarks added yet.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {(c.beforeWorkPhotoUrl || c.afterWorkPhotoUrl) && (
+                          <div className="grid grid-cols-2 gap-3">
+                            {c.beforeWorkPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOfficialPreviewPhoto({
+                                    url: c.beforeWorkPhotoUrl!,
+                                    label: `Before Work — #${c.complaintId}`,
+                                  })
+                                }
+                                className="text-left cursor-pointer"
+                              >
+                                <span className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                  Before Work Photo
+                                </span>
+                                <img
+                                  src={c.beforeWorkPhotoUrl}
+                                  alt="Before work"
+                                  className="w-full h-28 object-cover rounded-xl border border-slate-200"
+                                />
+                              </button>
+                            )}
+                            {c.afterWorkPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOfficialPreviewPhoto({
+                                    url: c.afterWorkPhotoUrl!,
+                                    label: `After Work — #${c.complaintId}`,
+                                  })
+                                }
+                                className="text-left cursor-pointer"
+                              >
+                                <span className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                  After Work Photo
+                                </span>
+                                <img
+                                  src={c.afterWorkPhotoUrl}
+                                  alt="After work"
+                                  className="w-full h-28 object-cover rounded-xl border border-slate-200"
+                                />
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {Array.isArray(c.workerUpdateLogs) && c.workerUpdateLogs.length > 0 && (
+                          <div>
+                            <div className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mb-1">
+                              <History className="w-3 h-3" />
+                              <span>Timestamped Update History</span>
+                            </div>
+                            <div className="space-y-1 max-h-28 overflow-y-auto">
+                              {c.workerUpdateLogs.map((log) => (
+                                <div
+                                  key={log.id}
+                                  className="text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100 flex items-start justify-between gap-2"
+                                >
+                                  <span>
+                                    <strong className="text-slate-800">{log.action}</strong>
+                                    {log.remarks ? ` — ${log.remarks}` : ''} ({log.updatedBy})
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 shrink-0">
+                                    {new Date(log.timestamp).toLocaleString()}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-slate-500">
+                        {c.officialReviewStatus ? (
+                          <span>
+                            Official Review: <strong>{c.officialReviewStatus}</strong>
+                            {c.officialReviewNotes ? ` — "${c.officialReviewNotes}"` : ''}
+                          </span>
+                        ) : (
+                          <span>Review worker report to approve/resolve or request rework.</span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal(c, 'Approved')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span>Approve Work</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal(c, 'Rejected')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                        >
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                          <span>Reject / Rework</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SUB-TAB 3: FIELD WORKERS MANAGEMENT */}
+        {activeSubTab === 'field_workers' && (
+          <div className="p-4 sm:p-6 space-y-6">
+            {/* Create Field Worker Form */}
+            <div className="bg-slate-50 rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-teal-700" />
+                  <span>Create Field Worker Account</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Provision individual field worker credentials stored securely in Firebase so they can log into the Field Workers Dashboard.
+                </p>
+              </div>
+
+              {fwError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                  {fwError}
+                </div>
+              )}
+              {fwSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+                  {fwSuccess}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateFieldWorker} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Worker ID *</label>
+                  <input
+                    type="text"
+                    value={fwId}
+                    onChange={(e) => setFwId(e.target.value.toUpperCase())}
+                    placeholder="WRK-101"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    value={fwName}
+                    onChange={(e) => setFwName(e.target.value)}
+                    placeholder="e.g. Rajesh Kumar"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Email *</label>
+                  <input
+                    type="email"
+                    value={fwEmail}
+                    onChange={(e) => setFwEmail(e.target.value)}
+                    placeholder="worker@municipal.gov.in"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
+                  <input
+                    type="tel"
+                    value={fwPhone}
+                    onChange={(e) => setFwPhone(e.target.value)}
+                    placeholder="9876543210"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Department *</label>
+                  <select
+                    value={fwDepartment}
+                    onChange={(e) => setFwDepartment(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                  >
+                    <option value="Public Works & Infrastructure">Public Works & Infrastructure</option>
+                    <option value="Water Supply & Sewerage">Water Supply & Sewerage</option>
+                    <option value="Electricity & Street Lighting">Electricity & Street Lighting</option>
+                    <option value="Sanitation & Solid Waste">Sanitation & Solid Waste</option>
+                    <option value="General Civic Maintenance">General Civic Maintenance</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Assigned Area *</label>
+                  <input
+                    type="text"
+                    value={fwAssignedArea}
+                    onChange={(e) => setFwAssignedArea(e.target.value)}
+                    placeholder="e.g. Zone 4 - Sector 12"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Password (min 6 chars) *</label>
+                  <input
+                    type="password"
+                    value={fwPassword}
+                    onChange={(e) => setFwPassword(e.target.value)}
+                    placeholder="Create worker password"
+                    minLength={6}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Account Status *</label>
+                  <select
+                    value={fwStatus}
+                    onChange={(e) => setFwStatus(e.target.value as 'Active' | 'Inactive')}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl"
+                  >
+                    <option value="Active">Active</option>
+                    <option value="Inactive">Inactive</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isCreatingWorker}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {isCreatingWorker ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Creating Account...</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-4 h-4" />
+                        <span>Create Field Worker</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Registered Field Workers List */}
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 mb-3">
+                Registered Field Workers ({fieldWorkers.length})
+              </h4>
+
+              {fieldWorkers.length === 0 ? (
+                <div className="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300">
+                  <HardHat className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                  <p className="text-sm font-bold text-slate-700">No Field Workers Created Yet</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Use the form above to add Field Workers to your municipal team.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {fieldWorkers.map((w) => (
+                    <div
+                      key={w.workerId}
+                      className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-slate-900">{w.name}</span>
+                            <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                              {w.workerId}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">{w.department}</p>
+                        </div>
+
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                            w.status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-300'
+                          }`}
+                        >
+                          {w.status}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-600 space-y-1 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                        <div><strong>Area:</strong> {w.assignedArea}</div>
+                        <div><strong>Phone:</strong> {w.phone}</div>
+                        <div className="truncate"><strong>Email:</strong> {w.email}</div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateFieldWorkerStatusInFirebase(
+                              w.workerId,
+                              w.status === 'Active' ? 'Inactive' : 'Active'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>{w.status === 'Active' ? 'Set Inactive' : 'Activate'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`Remove Field Worker ${w.name} (${w.workerId})?`)) {
+                              deleteFieldWorkerFromFirebase(w.workerId);
+                            }
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="Delete Field Worker"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1238,6 +2068,139 @@ export const OfficialDashboardView: React.FC<OfficialDashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL 3: OFFICIAL REVIEW OF FIELD WORKER REPORT */}
+      {reviewTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Review Field Worker Report
+                </h3>
+                <p className="text-xs text-slate-500">
+                  #{reviewTarget.complaintId} • Worker: {reviewTarget.assignedWorkerName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewTarget(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitWorkerReview} className="space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewDecision('Approved')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                    reviewDecision === 'Approved'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  Approve Work
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewDecision('Rejected')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                    reviewDecision === 'Rejected'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  Reject / Request Rework
+                </button>
+              </div>
+
+              {reviewDecision === 'Approved' && (
+                <label className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={markResolvedOnApprove}
+                    onChange={(e) => setMarkResolvedOnApprove(e.target.checked)}
+                    className="accent-emerald-600"
+                  />
+                  <span className="font-semibold">
+                    Mark Complaint as officially Resolved
+                  </span>
+                </label>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Official Review Remarks
+                </label>
+                <textarea
+                  rows={3}
+                  value={reviewNotes}
+                  onChange={(e) => setReviewNotes(e.target.value)}
+                  placeholder="Enter official inspection remarks or rework instructions..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                  required={reviewDecision === 'Rejected'}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingReview}
+                  className={`px-4 py-2 text-xs font-bold text-white rounded-xl cursor-pointer disabled:opacity-50 ${
+                    reviewDecision === 'Approved'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {isSubmittingReview ? 'Saving...' : 'Confirm Decision'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* PHOTO LIGHTBOX MODAL */}
+      {officialPreviewPhoto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+          onClick={() => setOfficialPreviewPhoto(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-2xl w-full p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-slate-900">
+                {officialPreviewPhoto.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOfficialPreviewPhoto(null)}
+                className="p-1 text-slate-500 hover:text-slate-900"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={officialPreviewPhoto.url}
+              alt={officialPreviewPhoto.label}
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-100"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
